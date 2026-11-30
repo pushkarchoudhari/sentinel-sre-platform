@@ -42,7 +42,10 @@ Free-tier limits change. Check each provider's current terms when you sign up, a
 
 ## Phase 0 — Setup (one-time)
 
-### 0.1 GitHub repo — `[ ]`
+### 0.1 GitHub repo — `[x]`
+
+Done 2026-11-30: https://github.com/pushkarchoudhari/sentinel-sre-platform
+(`gh auth refresh -s workflow` was needed so the CLI is allowed to push workflow files.)
 
 On your Windows machine (git and gh are installed there):
 
@@ -173,7 +176,7 @@ Fails if error rate ≥ 0.5% or p99 ≥ 150 ms, the same SLOs as the README.
 Constant *arrival* rate matters: a fixed number of looping users would slow down along
 with the service and hide the latency problem.
 
-### 1.5 CI pipeline — `[~]` (runs on first push)
+### 1.5 CI pipeline — `[x]`
 
 `.github/workflows/ci.yml`:
 
@@ -187,9 +190,28 @@ with the service and hide the latency problem.
 
 arm64 is needed because Oracle's free nodes are ARM.
 
-- [ ] All jobs green on first push
-- [ ] Add CI badge to README
-- [ ] Make the ghcr.io package public (repo → Packages → payment-service → settings)
+- [x] All jobs green (run 3, 2026-11-30). First two runs failed, see below.
+- [x] CI badge in README
+- [ ] Make the ghcr.io package public: github.com/pushkarchoudhari?tab=packages →
+      payment-service → Package settings → Change visibility → Public
+
+What happened on the first runs (worth telling in an interview):
+
+1. `aquasecurity/trivy-action@0.28.0` no longer existed. Pinned to `v0.36.0` and bumped
+   every action to its current major (checkout v7, setup-python v7, docker/* v4-v7...).
+2. **Trivy blocked the image with 4 HIGH CVEs.** 3 in Starlette 0.41 (DoS via Range header,
+   SSRF via UNC paths, form-limit DoS) because FastAPI was pinned to an old version, and 1 in
+   Debian's `libzstd1`. Fix: bumped FastAPI to 0.165 (Starlette 1.10) and added
+   `apt-get upgrade` to the runtime stage. The gate worked exactly as intended.
+
+First e2e result (kind v1.35, 3 nodes, 2 replicas, k6 at 30 req/s for 45s):
+
+| Metric | Result | SLO |
+| --- | --- | --- |
+| Requests | 1350, 0 failed | error rate < 0.5% |
+| p50 / p95 / p99 latency | 10.6 / 11.1 / 11.6 ms | p99 < 150 ms |
+
+That's the healthy baseline. Phase 3 chaos experiments will compare against it.
 
 ---
 
@@ -265,3 +287,4 @@ shape. This is a known Oracle free-tier issue.
 | 2026-11-30 | Oracle Cloud OKE as the always-on cluster; AWS and Azure as short sessions | OKE + ARM nodes are free indefinitely; EKS/AKS nodes cost money |
 | 2026-11-30 | Multi-arch images (amd64 + arm64) on ghcr.io | OCI free nodes are ARM; one registry works for all three clouds |
 | 2026-11-30 | k6 with constant arrival rate as the SLO gate | Closed-loop load hides latency regressions |
+| 2026-11-30 | Trivy fails CI on fixable HIGH/CRITICAL; `apt-get upgrade` in the image | Base images lag behind Debian security fixes; caught a real libzstd1 CVE on day one |

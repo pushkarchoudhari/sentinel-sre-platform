@@ -1,5 +1,7 @@
 # SentinelSRE Platform
 
+[![ci](https://github.com/pushkarchoudhari/sentinel-sre-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/pushkarchoudhari/sentinel-sre-platform/actions/workflows/ci.yml)
+
 A self-healing Kubernetes platform for a payment service. Prometheus SLO alerts
 trigger a remediation agent; its proposed fixes are verified under load in an
 isolated namespace before they can reach production through a canary rollout.
