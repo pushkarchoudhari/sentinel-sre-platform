@@ -1,0 +1,12 @@
+{{- if .Values.monitoring.rules.enabled }}
+# SLO recording rules and burn-rate alerts. The rules live in rules/slo-rules.yaml
+# (a plain Prometheus rules file) so promtool can unit-test them in CI.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "payment-service.fullname" . }}-slo
+  labels:
+    {{- include "payment-service.labels" . | nindent 4 }}
+spec:
+{{ .Files.Get "rules/slo-rules.yaml" | indent 2 }}
+{{- end }}

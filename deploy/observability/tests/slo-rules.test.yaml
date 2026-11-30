@@ -1,0 +1,123 @@
+# Unit tests for the SLO rules:  promtool test rules deploy/observability/tests/slo-rules.test.yaml
+# Each test feeds synthetic counters (1 sample per minute) and checks which alerts fire.
+rule_files:
+  - ../../helm/payment-service/rules/slo-rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Healthy traffic: SLIs are recorded as 0 (not missing) and nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'payment_checkout_requests_total{service="payments",outcome="success",rail="UPI"}'
+        values: '0+100x60'
+      - series: 'payment_checkout_duration_seconds_bucket{service="payments",rail="UPI",le="0.15"}'
+        values: '0+100x60'
+      - series: 'payment_checkout_duration_seconds_count{service="payments",rail="UPI"}'
+        values: '0+100x60'
+      - series: 'payment_build_info{service="payments",version="t",git_sha="t"}'
+        values: '1x60'
+    promql_expr_test:
+      - expr: slo:sli_error:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'slo:sli_error:ratio_rate5m{service="payments",slo="availability"}'
+            value: 0
+          - labels: 'slo:sli_error:ratio_rate5m{service="payments",slo="latency"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PaymentAvailabilityBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: PaymentLatencyBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: PaymentMetricsAbsent
+        exp_alerts: []
+
+  # 10% of checkouts return 5xx: 20x the 0.5% budget, so the fast (paging) alert fires.
+  - interval: 1m
+    input_series:
+      - series: 'payment_checkout_requests_total{service="payments",outcome="success",rail="UPI"}'
+        values: '0+90x60'
+      - series: 'payment_checkout_requests_total{service="payments",outcome="server_error",rail="UPI"}'
+        values: '0+10x60'
+    promql_expr_test:
+      - expr: slo:sli_error:ratio_rate5m{slo="availability"}
+        eval_time: 10m
+        exp_samples:
+          - labels: 'slo:sli_error:ratio_rate5m{service="payments",slo="availability"}'
+            value: 0.1
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PaymentAvailabilityBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              service: payments
+              slo: availability
+            exp_annotations:
+              summary: Payment availability SLO is burning error budget fast
+              description: The availability SLO error budget is being consumed fast enough to exhaust the 30-day error budget in about 2 days.
+              runbook_url: https://github.com/pushkarchoudhari/sentinel-sre-platform/blob/main/docs/runbooks.md#paymentavailabilitybudgetburn
+
+  # 20% of checkouts are slower than 150ms: 20x the 1% budget, so the latency fast alert fires.
+  - interval: 1m
+    input_series:
+      - series: 'payment_checkout_duration_seconds_bucket{service="payments",rail="UPI",le="0.15"}'
+        values: '0+80x60'
+      - series: 'payment_checkout_duration_seconds_count{service="payments",rail="UPI"}'
+        values: '0+100x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PaymentLatencyBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              service: payments
+              slo: latency
+            exp_annotations:
+              summary: Payment latency SLO is burning error budget fast
+              description: The latency SLO error budget is being consumed fast enough to exhaust the 30-day error budget in about 2 days.
+              runbook_url: https://github.com/pushkarchoudhari/sentinel-sre-platform/blob/main/docs/runbooks.md#paymentlatencybudgetburn
+
+  # 2% errors: above the slow threshold (3x = 1.5%) but below the fast ones (6x = 3%).
+  # Should open a ticket, not page anyone.
+  - interval: 1m
+    input_series:
+      - series: 'payment_checkout_requests_total{service="payments",outcome="success",rail="UPI"}'
+        values: '0+98x60'
+      - series: 'payment_checkout_requests_total{service="payments",outcome="server_error",rail="UPI"}'
+        values: '0+2x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PaymentAvailabilityBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: PaymentAvailabilityBudgetBurnSlow
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              service: payments
+              slo: availability
+            exp_annotations:
+              summary: Payment availability SLO is burning error budget slow
+              description: The availability SLO error budget is being consumed steadily enough to exhaust the 30-day error budget before the window ends.
+              runbook_url: https://github.com/pushkarchoudhari/sentinel-sre-platform/blob/main/docs/runbooks.md#paymentavailabilitybudgetburn
+
+  # No payment-service metrics at all (every pod down or scraping broken).
+  - interval: 1m
+    input_series:
+      - series: 'up{job="something-else"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PaymentMetricsAbsent
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: No payment-service metrics are being scraped
+              description: Either every payment-service pod is down or Prometheus cannot scrape them.
+              runbook_url: https://github.com/pushkarchoudhari/sentinel-sre-platform/blob/main/docs/runbooks.md#paymentmetricsabsent

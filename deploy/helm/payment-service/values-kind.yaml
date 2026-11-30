@@ -12,3 +12,12 @@ service:
 autoscaling:
   enabled: false
 replicaCount: 2
+
+# Install deploy/observability first (it provides the CRDs these need).
+monitoring:
+  serviceMonitor:
+    enabled: true
+  rules:
+    enabled: true
+  dashboard:
+    enabled: true

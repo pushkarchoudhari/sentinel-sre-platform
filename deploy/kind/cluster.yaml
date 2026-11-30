@@ -6,9 +6,12 @@ name: sentinel
 nodes:
   - role: control-plane
     extraPortMappings:
-      # NodePort 30080 -> localhost:8080 for the payment service
-      - containerPort: 30080
+      # NodePorts -> localhost
+      - containerPort: 30080   # payment-service
         hostPort: 8080
-        protocol: TCP
+      - containerPort: 30090   # Prometheus
+        hostPort: 9090
+      - containerPort: 30030   # Grafana
+        hostPort: 3000
   - role: worker
   - role: worker

@@ -1,0 +1,55 @@
+# kube-prometheus-stack values for the kind cluster (codespace and CI).
+#   helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+#   helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
+#     --version 93.11.1 -n monitoring --create-namespace \
+#     -f deploy/observability/kube-prometheus-stack-values.yaml --wait
+
+# kind runs these control-plane components bound to localhost, so they can't be
+# scraped and their default alerts would fire forever. Not useful here.
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    retention: 2d
+    # Pick up ServiceMonitors and PrometheusRules from every release, not only
+    # ones labelled with this chart's release name.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests:
+        cpu: 200m
+        memory: 400Mi
+  service:
+    type: NodePort
+    nodePort: 30090
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+  # Phase 3 adds a webhook receiver for the remediation agent here.
+
+grafana:
+  # Local-only credentials for the throwaway kind cluster.
+  adminPassword: admin
+  service:
+    type: NodePort
+    nodePort: 30030
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      searchNamespace: ALL
+  defaultDashboardsTimezone: browser

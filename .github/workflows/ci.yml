@@ -38,6 +38,18 @@ jobs:
       - run: helm lint deploy/helm/payment-service
       - run: helm template t deploy/helm/payment-service -f deploy/helm/payment-service/values-kind.yaml > /dev/null
 
+  # Unit-tests the SLO recording rules and burn-rate alerts with promtool.
+  rules:
+    runs-on: ubuntu-latest
+    env:
+      PROMTOOL: docker run --rm -v ${{ github.workspace }}:/w -w /w --entrypoint promtool prom/prometheus:v3.16.0
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rules file is up to date with its generator
+        run: python3 scripts/gen_slo_rules.py && git diff --exit-code deploy/helm/payment-service/rules
+      - run: $PROMTOOL check rules deploy/helm/payment-service/rules/slo-rules.yaml
+      - run: $PROMTOOL test rules deploy/observability/tests/slo-rules.test.yaml
+
   image:
     needs: test
     runs-on: ubuntu-latest
@@ -64,9 +76,10 @@ jobs:
           path: /tmp/image.tar
           retention-days: 1
 
-  # Deploys the Helm chart to a throwaway kind cluster and runs the k6 SLO gate.
+  # Deploys the monitoring stack and the Helm chart to a throwaway kind cluster,
+  # runs the k6 SLO gate, then checks metrics, SLO rules, alerts and the dashboard.
   e2e:
-    needs: [image, helm-lint]
+    needs: [image, helm-lint, rules]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -80,6 +93,10 @@ jobs:
           cluster_name: sentinel
           config: deploy/kind/cluster.yaml
       - run: kind load docker-image $IMAGE:ci --name sentinel
+      - name: Install kube-prometheus-stack
+        run: |
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm upgrade --install monitoring prometheus-community/kube-prometheus-stack             --version 93.11.1 -n monitoring --create-namespace             -f deploy/observability/kube-prometheus-stack-values.yaml --wait --timeout 6m
       - name: Deploy chart
         run: |
           helm upgrade --install payments deploy/helm/payment-service \
@@ -92,11 +109,15 @@ jobs:
       - uses: grafana/setup-k6-action@v1
       - name: k6 SLO gate
         run: k6 run -e RATE=30 -e DURATION=45s loadtest/checkout-slo.js
+      - name: Verify metrics, SLO rules, alerts and dashboard
+        run: bash scripts/verify-observability.sh
       - name: Diagnostics on failure
         if: failure()
         run: |
+          kubectl get pods -A
           kubectl -n payments describe pods
           kubectl -n payments logs -l app.kubernetes.io/name=payment-service --tail=100
+          kubectl -n monitoring get servicemonitors,prometheusrules -A
 
   # Multi-arch image (amd64 for AWS/Azure nodes, arm64 for Oracle Cloud free ARM nodes).
   publish:

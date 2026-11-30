@@ -29,6 +29,16 @@ podDisruptionBudget:
 
 logLevel: INFO
 
+# Requires the Prometheus Operator CRDs (kube-prometheus-stack), so off by default.
+monitoring:
+  serviceMonitor:
+    enabled: false
+    interval: 15s
+  rules:
+    enabled: false
+  dashboard:
+    enabled: false
+
 # Rendered into a ConfigMap and mounted at /etc/payment/config.yaml.
 config:
   payment_rules:
