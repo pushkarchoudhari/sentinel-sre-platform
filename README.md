@@ -7,9 +7,10 @@ trigger a remediation agent; its proposed fixes are verified under load in an
 isolated namespace before they can reach production through a canary rollout.
 One Helm chart deploys to Oracle Cloud (OKE), AWS (EKS) and Azure (AKS).
 
-> **Status: Phase 1 of 7.** The payment service, container image, Helm chart, load
-> test and CI pipeline (including an end-to-end test on a throwaway Kubernetes cluster)
-> exist. Observability, the agent and cloud deployments are in progress.
+> **Status: Phase 2 of 7.** The payment service, Helm chart, load test, SLO monitoring
+> (Prometheus, burn-rate alerts, Grafana) and CI are working: every push deploys everything
+> to a throwaway Kubernetes cluster and checks it end to end. The remediation agent and
+> cloud deployments are next.
 > See [steps.md](steps.md) for the full build log and roadmap.
 
 ## Architecture (target)
@@ -34,8 +35,8 @@ flowchart LR
 | Container | Multi-stage, non-root, multi-arch (amd64 + arm64), build metadata as a metric | Done |
 | Kubernetes | Helm chart: HPA, PDB, anti-affinity, config-checksum rollouts, hardened security context | Done |
 | Load test | k6, constant arrival rate, fails on SLO breach | Done |
-| CI | Lint, tests, Trivy scan, kind cluster + k6 SLO gate on every push, publish to ghcr.io | Done |
-| Observability | kube-prometheus-stack, SLO burn-rate alerts, Grafana as code | Planned |
+| Observability | kube-prometheus-stack; SLO recording rules + multi-window burn-rate alerts (unit-tested with promtool); Grafana dashboard as code; runbooks | Done |
+| CI | Lint, tests, Trivy scan, promtool rule tests, kind cluster + monitoring stack + k6 SLO gate + observability checks on every push, publish to ghcr.io | Done |
 | Remediation | Alert-driven agent, isolated verification with k6, PR-based promotion | Planned |
 | Oracle Cloud | Terraform: OKE on free ARM nodes (always-on environment) | Planned |
 | AWS / Azure | Terraform: EKS and AKS, GitHub Actions via OIDC | Planned |
@@ -46,6 +47,9 @@ flowchart LR
 services/payment-service/    FastAPI app, tests, Dockerfile
 deploy/helm/payment-service  Helm chart (values-kind.yaml for local)
 deploy/kind/                 3-node kind cluster config
+deploy/observability/        kube-prometheus-stack values, promtool rule tests
+docs/runbooks.md             One runbook per alert
+scripts/                     SLO rule generator, observability checks
 loadtest/                    k6 SLO gate
 infra/terraform/oci|aws|azure Cloud infrastructure (Phases 4-6)
 .devcontainer/               GitHub Codespaces environment with all tools
@@ -67,9 +71,13 @@ k6, Terraform and the cloud CLIs. Then:
 docker build -t payment-service:0.1.0 services/payment-service
 kind create cluster --config deploy/kind/cluster.yaml
 kind load docker-image payment-service:0.1.0 --name sentinel
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm upgrade --install monitoring prometheus-community/kube-prometheus-stack --version 93.11.1 \
+  -n monitoring --create-namespace -f deploy/observability/kube-prometheus-stack-values.yaml --wait
 helm upgrade --install payments deploy/helm/payment-service \
   -f deploy/helm/payment-service/values-kind.yaml -n payments --create-namespace --wait
 k6 run loadtest/checkout-slo.js
+bash scripts/verify-observability.sh   # Grafana: localhost:3000, Prometheus: localhost:9090
 ```
 
 ## SLOs
@@ -78,6 +86,9 @@ k6 run loadtest/checkout-slo.js
 | --- | --- |
 | Availability: non-5xx checkouts / all checkouts | 99.5% over 30 days |
 | Latency: checkouts faster than 150 ms | 99% over 30 days |
+
+Alerts page when the error budget burns 14.4x too fast (1h and 5m windows) or 6x (6h and 30m),
+and open a ticket at 3x (1d/2h) or 1x (3d/6h). See [docs/runbooks.md](docs/runbooks.md).
 
 ## Limitations
 
