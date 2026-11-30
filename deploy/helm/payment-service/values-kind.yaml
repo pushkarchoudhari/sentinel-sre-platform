@@ -1,0 +1,14 @@
+# Overrides for the local kind cluster. The image is side-loaded with
+# `kind load docker-image`, so it must never be pulled from a registry.
+image:
+  pullPolicy: Never
+
+service:
+  type: NodePort
+  nodePort: 30080
+
+# kind has no metrics-server by default, so run a fixed 2 replicas.
+# To try the HPA, install metrics-server (see steps.md) and set this to true.
+autoscaling:
+  enabled: false
+replicaCount: 2

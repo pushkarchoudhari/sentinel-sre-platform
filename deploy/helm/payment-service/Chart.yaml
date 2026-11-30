@@ -1,0 +1,6 @@
+apiVersion: v2
+name: payment-service
+description: UPI/card payment API used as the target service for SentinelSRE
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

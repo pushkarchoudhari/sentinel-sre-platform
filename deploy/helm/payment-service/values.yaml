@@ -1,0 +1,40 @@
+replicaCount: 2
+
+image:
+  repository: payment-service
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 80
+  # Set when type is NodePort (kind maps 30080 to localhost:8080)
+  nodePort: null
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  minAvailable: 1
+
+logLevel: INFO
+
+# Rendered into a ConfigMap and mounted at /etc/payment/config.yaml.
+config:
+  payment_rules:
+    upi_mdr_bps: 0
+    card_mdr_bps: 30
+    promo_cashback_pct: 1.5
+  ledger:
+    pool_size: 32
+    write_latency_ms: 10

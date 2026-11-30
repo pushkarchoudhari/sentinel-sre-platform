@@ -1,0 +1,10 @@
+# Default runtime config for local runs. In Kubernetes this file is replaced by
+# a ConfigMap rendered from the Helm chart's values.yaml (key: config).
+payment_rules:
+  upi_mdr_bps: 0            # UPI is zero-MDR
+  card_mdr_bps: 30          # 0.30%
+  promo_cashback_pct: 1.5
+
+ledger:
+  pool_size: 32
+  write_latency_ms: 10
