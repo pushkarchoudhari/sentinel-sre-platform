@@ -15,8 +15,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     APP_VERSION=${APP_VERSION} \
     GIT_SHA=${GIT_SHA}
 
+# Pick up Debian security fixes released since the base image was built
+# (Trivy fails the build on fixable HIGH/CRITICAL CVEs).
 # Non-root user with a fixed UID so Kubernetes runAsNonRoot can verify it.
-RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 WORKDIR /srv
 COPY --from=builder /install /usr/local
 COPY app ./app
