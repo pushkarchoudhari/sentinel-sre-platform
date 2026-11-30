@@ -44,10 +44,11 @@ tests:
       - series: 'payment_checkout_requests_total{service="payments",outcome="server_error",rail="UPI"}'
         values: '0+10x60'
     promql_expr_test:
-      - expr: slo:sli_error:ratio_rate5m{slo="availability"}
+      # Rounded: the raw ratio is 0.09999999999999999 (floating point).
+      - expr: round(slo:sli_error:ratio_rate5m{slo="availability"}, 0.001)
         eval_time: 10m
         exp_samples:
-          - labels: 'slo:sli_error:ratio_rate5m{service="payments",slo="availability"}'
+          - labels: '{service="payments",slo="availability"}'
             value: 0.1
     alert_rule_test:
       - eval_time: 10m
