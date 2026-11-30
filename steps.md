@@ -192,8 +192,8 @@ arm64 is needed because Oracle's free nodes are ARM.
 
 - [x] All jobs green (run 3, 2026-11-30). First two runs failed, see below.
 - [x] CI badge in README
-- [ ] Make the ghcr.io package public: github.com/pushkarchoudhari?tab=packages →
-      payment-service → Package settings → Change visibility → Public
+- [x] ghcr.io package is public: `docker pull ghcr.io/pushkarchoudhari/payment-service:main`
+      (anonymous pull verified)
 
 What happened on the first runs (worth telling in an interview):
 
