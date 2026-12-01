@@ -1,4 +1,7 @@
 # Trivy settings for the AWS Terraform scan.
+scan:
+  skip-dirs:
+    - "**/.terraform" # downloaded registry modules (incl. their example manifests)
 misconfiguration:
   terraform:
-    exclude-downloaded-modules: true # scan our code; registry modules are scanned upstream
+    exclude-downloaded-modules: true

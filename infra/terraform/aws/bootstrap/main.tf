@@ -44,6 +44,10 @@ resource "aws_s3_bucket_versioning" "tfstate" {
   }
 }
 
+# SSE-S3 instead of a customer-managed KMS key: a CMK costs ~$1/month even while the
+# rest of the project is destroyed. The bucket is private, versioned and only reachable
+# by the account and the CI role. For production state, use SSE-KMS with a CMK.
+#trivy:ignore:AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "tfstate" {
   bucket = aws_s3_bucket.tfstate.id
   rule {
