@@ -39,7 +39,8 @@ flowchart LR
 | CI | Lint, tests, Trivy scan, promtool rule tests, kind cluster + monitoring stack + k6 SLO gate + observability checks on every push, publish to ghcr.io | Done |
 | Remediation | Alert-driven agent, isolated verification with k6, PR-based promotion | Planned |
 | Oracle Cloud | Terraform: OKE on free ARM nodes (always-on environment) | Planned |
-| AWS / Azure | Terraform: EKS and AKS, GitHub Actions via OIDC | Planned |
+| AWS | Terraform: VPC, EKS (spot), ECR; GitHub Actions via OIDC (no keys); deploy, in-cluster k6 SLO gate, auto-destroy | Code done, first apply pending |
+| Azure | Terraform: AKS, ACR, OIDC federated credentials | Planned |
 
 ## Repository layout
 
@@ -51,7 +52,8 @@ deploy/observability/        kube-prometheus-stack values, promtool rule tests
 docs/runbooks.md             One runbook per alert
 scripts/                     SLO rule generator, observability checks
 loadtest/                    k6 SLO gate
-infra/terraform/oci|aws|azure Cloud infrastructure (Phases 4-6)
+infra/terraform/aws/         Bootstrap (state bucket, OIDC role) and EKS stack
+infra/terraform/oci|azure    Planned
 .devcontainer/               GitHub Codespaces environment with all tools
 .github/workflows/           CI
 steps.md                     Build log, commands, decisions

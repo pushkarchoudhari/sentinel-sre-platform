@@ -351,14 +351,75 @@ Issues hit:
 Note: if ARM capacity is "out of host capacity" in your region, retry later or try a smaller
 shape. This is a known Oracle free-tier issue.
 
-## Phase 5 — AWS (short sessions on credits)
+## Phase 5 — AWS EKS (moved ahead of OCI and Postgres)
 
-- [ ] Terraform remote state: S3 bucket + DynamoDB lock table
-- [ ] VPC (2 AZs), EKS cluster, managed node group (spot instances), ECR or ghcr.io
-- [ ] GitHub Actions → AWS via OIDC (no long-lived keys)
-- [ ] Same Helm chart + `values-aws.yaml`
-- [ ] Session routine: `terraform apply` → deploy → k6 → screenshots → `terraform destroy`.
-      EKS control plane ≈ $0.10/hr, so never leave it running overnight.
+Done first because AWS is the most-requested cloud in DevOps/SRE job descriptions in India.
+
+### 5.1 Code — `[x]` (validated in CI; not yet applied)
+
+| Path | What it creates |
+| --- | --- |
+| `infra/terraform/aws/bootstrap/` | S3 state bucket (versioned, encrypted, public access blocked, S3-native locking); GitHub OIDC provider; IAM role `sentinel-sre-github-actions` that only this repo's `aws` environment can assume |
+| `infra/terraform/aws/eks/` | VPC (2 AZs, private node subnets, single NAT), EKS 1.35 (spot managed node group, 1–3 × t3.medium), add-ons incl. metrics-server, ECR repo (immutable tags, scan on push, keep last 10) |
+| `deploy/helm/payment-service/values-aws.yaml` | Image from ECR, public NLB, HPA on, monitoring on |
+| `.github/workflows/aws.yml` | Manual deploy/destroy + nightly destroy at 00:00 IST |
+| `scripts/run-k6-in-cluster.sh` | k6 SLO gate as a Kubernetes Job (also used by the kind e2e now) |
+
+Design decisions:
+
+- **No AWS keys in GitHub.** Actions exchanges its OIDC token for 1-hour credentials. The role trust
+  policy only accepts tokens from `repo:pushkarchoudhari/sentinel-sre-platform:environment:aws`.
+- **Load test runs inside the cluster.** From a GitHub runner (US) to Mumbai, network RTT alone is
+  ~250 ms, which would fail a 150 ms SLO for reasons that have nothing to do with the service.
+  The public NLB gets its own reachability check.
+- **Cost guards:** spot nodes, one NAT gateway, `upgrade_policy = STANDARD` (never pay for EKS
+  extended support), 3-day log retention, auto-destroy after each test run and every night.
+- **Destroy order:** Kubernetes-created load balancers are deleted before `terraform destroy`,
+  otherwise their network interfaces block the VPC subnets from being deleted.
+
+CI checks per stack on every push: `terraform fmt`, `validate`, `tflint` (AWS ruleset),
+Trivy IaC scan (fails on HIGH/CRITICAL).
+Issues hit: Trivy scanned example manifests inside the downloaded EKS module (skipped `.terraform`);
+Trivy flagged the state bucket for not using a customer-managed KMS key. Suppressed with a written
+reason: a CMK costs ~$1/month even while everything else is destroyed; use SSE-KMS in production.
+
+### 5.2 Your one-time setup — `[ ]`
+
+1. **AWS account** at aws.amazon.com (needs a card for verification). Turn on **MFA for the root user**.
+2. **Budget alert first:** Billing → Budgets → Create budget → *Monthly cost budget*, **$5**, alert to
+   cpushkar9601@gmail.com at 80% and 100%.
+3. **Temporary admin user for the bootstrap:** IAM → Users → Create user `bootstrap-admin` →
+   attach `AdministratorAccess` → Security credentials → Create access key (CLI).
+4. **In your codespace:**
+   ```bash
+   aws configure              # paste the access key; region ap-south-1
+   cd infra/terraform/aws/bootstrap
+   terraform init && terraform apply
+   ```
+   Copy the three outputs.
+5. **Delete the access key** of `bootstrap-admin` in IAM (or delete the user). From now on nothing
+   uses long-lived keys. Keep `terraform.tfstate` from the bootstrap folder somewhere safe
+   (e.g. download it from the codespace): it's tiny and only needed to change the bootstrap later.
+6. **Repo variables** (or send me the outputs and I'll set them):
+   ```bash
+   gh variable set AWS_ROLE_ARN    --body "<github_actions_role_arn>"
+   gh variable set TF_STATE_BUCKET --body "<state_bucket>"
+   gh variable set AWS_REGION      --body "ap-south-1"
+   ```
+   The `aws` GitHub environment already exists. Optional: add yourself as a required reviewer
+   (repo Settings → Environments → aws) so every AWS run waits for your click.
+
+### 5.3 First run — `[ ]`
+
+Actions tab → **aws** → Run workflow → `action=deploy`, `keep_running=false`.
+Takes ~30–40 min (EKS creation ~12 min, destroy ~10 min). Cost per full run: roughly $0.20–0.30.
+
+Record here: cluster creation time ____, k6 p99 ____, any errors and fixes ____.
+Then take screenshots for the README: the workflow run, `kubectl get nodes,pods`, Grafana on EKS.
+
+To explore by hand: run with `keep_running=true`, then in the codespace
+`aws eks update-kubeconfig --region ap-south-1 --name sentinel` (add your IAM user ARN to
+`extra_admin_principal_arns` first). Run `action=destroy` when done; the nightly job is only a backstop.
 
 ## Phase 6 — Azure (short sessions on credits)
 
@@ -391,4 +452,8 @@ shape. This is a known Oracle free-tier issue.
 | 2026-11-30 | SLO rules generated from a script, unit-tested with promtool | 16 near-identical rules are easy to get subtly wrong; alerts that never fire are worse than none |
 | 2026-11-30 | Multi-window multi-burn-rate alerts instead of `error_rate > X` | Pages only when the budget is really at risk; short window resets the alert quickly after recovery |
 | 2026-11-30 | Latency SLO as a ratio under a bucket boundary, not a p99 threshold | Histogram percentiles are interpolated estimates (12 ms real vs 25 ms estimated in CI) |
+| 2026-12-01 | AWS EKS phase moved ahead of Postgres and OCI | AWS is the biggest keyword gap for target roles |
+| 2026-12-01 | GitHub OIDC to AWS, no access keys; role locked to the `aws` environment | Long-lived CI keys are the most common cloud credential leak |
+| 2026-12-01 | k6 runs as an in-cluster Job on EKS | Runner-to-Mumbai RTT (~250 ms) would fail the SLO regardless of the service |
+| 2026-12-01 | Ephemeral EKS: create, verify, destroy; nightly destroy | EKS + NAT cost ~$0.2/hr; nothing should run unattended |
 | 2026-11-30 | Trivy fails CI on fixable HIGH/CRITICAL; `apt-get upgrade` in the image | Base images lag behind Debian security fixes; caught a real libzstd1 CVE on day one |
