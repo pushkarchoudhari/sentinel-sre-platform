@@ -1,0 +1,25 @@
+# Overrides for AWS EKS. The workflow sets image.repository (ECR) and image.tag.
+image:
+  pullPolicy: IfNotPresent
+
+# Public Network Load Balancer created by the EKS cloud controller.
+service:
+  type: LoadBalancer
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: nlb
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+
+# metrics-server is installed as an EKS add-on, so the HPA works here.
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+
+# kube-prometheus-stack is installed by the workflow before this chart.
+monitoring:
+  serviceMonitor:
+    enabled: true
+  rules:
+    enabled: true
+  dashboard:
+    enabled: true

@@ -1,0 +1,4 @@
+# Trivy settings for the AWS Terraform scan.
+misconfiguration:
+  terraform:
+    exclude-downloaded-modules: true # scan our code; registry modules are scanned upstream

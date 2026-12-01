@@ -1,0 +1,172 @@
+name: aws
+
+# Creates the EKS environment, deploys and verifies it, and tears it down.
+# Run from the Actions tab: "aws" -> Run workflow.
+#   action=deploy, keep_running=false  -> create, verify, destroy (a full test, ~30 min)
+#   action=deploy, keep_running=true   -> create and leave it up (nightly job destroys it)
+#   action=destroy                     -> tear down
+# Needs repo variables AWS_ROLE_ARN, AWS_REGION, TF_STATE_BUCKET (from the bootstrap
+# stack) and a GitHub environment named "aws". See steps.md, Phase AWS.
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [deploy, destroy]
+        default: deploy
+      keep_running:
+        description: Leave the cluster running after verification (destroyed at 00:00 IST anyway)
+        type: boolean
+        default: false
+  schedule:
+    - cron: "30 18 * * *" # 00:00 IST: cost safety net, destroys anything left running
+
+concurrency:
+  group: aws-eks
+  cancel-in-progress: false
+
+permissions:
+  id-token: write # GitHub OIDC token, exchanged for short-lived AWS credentials
+  contents: read
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  TF_DIR: infra/terraform/aws/eks
+  TF_IN_AUTOMATION: "1"
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'deploy'
+    runs-on: ubuntu-latest
+    environment: aws
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+
+      - name: Terraform apply (VPC, EKS, ECR)
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" -backend-config="region=$AWS_REGION"
+          terraform apply -input=false -auto-approve
+          echo "CLUSTER=$(terraform output -raw cluster_name)" >> "$GITHUB_ENV"
+          echo "ECR_REPO=$(terraform output -raw ecr_repository_url)" >> "$GITHUB_ENV"
+
+      - name: Build and push image to ECR
+        run: |
+          aws ecr get-login-password --region "$AWS_REGION" |
+            docker login --username AWS --password-stdin "${ECR_REPO%%/*}"
+          docker build --build-arg APP_VERSION=${{ github.sha }} --build-arg GIT_SHA=${{ github.sha }} \
+            -t "$ECR_REPO:${{ github.sha }}" services/payment-service
+          docker push "$ECR_REPO:${{ github.sha }}" || echo "tag already in ECR (tags are immutable), reusing it"
+
+      - uses: azure/setup-helm@v5
+      - name: Connect kubectl
+        run: |
+          aws eks update-kubeconfig --region "$AWS_REGION" --name "$CLUSTER"
+          kubectl get nodes -o wide
+
+      - name: Install kube-prometheus-stack
+        run: |
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
+            --version 93.11.1 -n monitoring --create-namespace \
+            -f deploy/observability/kube-prometheus-stack-values.yaml --wait --timeout 10m
+
+      - name: Deploy payment-service
+        run: |
+          helm upgrade --install payments deploy/helm/payment-service \
+            -f deploy/helm/payment-service/values-aws.yaml \
+            --set image.repository="$ECR_REPO" --set image.tag=${{ github.sha }} \
+            -n payments --create-namespace --wait --timeout 5m
+          kubectl -n payments get pods,svc,hpa -o wide
+
+      - name: Public load balancer responds
+        run: |
+          for i in $(seq 1 60); do
+            host=$(kubectl -n payments get svc payments -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+            if [ -n "$host" ] && curl -fs --max-time 5 "http://$host/readyz"; then
+              echo; echo "LB_HOST=$host" >> "$GITHUB_ENV"; exit 0
+            fi
+            sleep 10
+          done
+          echo "Load balancer did not become reachable"; exit 1
+
+      - name: k6 SLO gate (in-cluster)
+        run: bash scripts/run-k6-in-cluster.sh payments payments 30 1m
+
+      - name: Verify metrics, SLO rules, alerts and dashboard
+        run: |
+          kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090:9090 >/dev/null 2>&1 &
+          kubectl -n monitoring port-forward svc/monitoring-grafana 3000:80 >/dev/null 2>&1 &
+          sleep 5
+          bash scripts/verify-observability.sh
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### EKS deployment"
+            echo "- Cluster: \`$CLUSTER\` in \`$AWS_REGION\`"
+            echo "- Image: \`$ECR_REPO:${{ github.sha }}\`"
+            echo "- Public endpoint: http://${LB_HOST:-not-ready}/readyz"
+            echo "- Kept running: ${{ inputs.keep_running }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get pods -A || true
+          kubectl -n payments describe pods || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -40 || true
+
+  destroy:
+    needs: deploy
+    if: >-
+      always() && vars.AWS_ROLE_ARN != '' && (
+        github.event_name == 'schedule' ||
+        inputs.action == 'destroy' ||
+        (inputs.action == 'deploy' && !inputs.keep_running)
+      )
+    runs-on: ubuntu-latest
+    environment: aws
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+      - uses: azure/setup-helm@v5
+
+      # The NLB and its network interfaces are created by Kubernetes, not Terraform.
+      # Delete them first, or the VPC subnets can't be destroyed.
+      - name: Remove Kubernetes-created load balancers
+        run: |
+          if aws eks describe-cluster --name sentinel --region "$AWS_REGION" >/dev/null 2>&1; then
+            aws eks update-kubeconfig --region "$AWS_REGION" --name sentinel
+            helm -n payments uninstall payments --wait || true
+            helm -n monitoring uninstall monitoring --wait || true
+            kubectl delete svc -A --field-selector spec.type=LoadBalancer --wait=true || true
+            sleep 30
+          else
+            echo "No cluster running."
+          fi
+
+      - name: Terraform destroy
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" -backend-config="region=$AWS_REGION"
+          terraform destroy -input=false -auto-approve

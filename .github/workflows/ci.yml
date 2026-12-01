@@ -38,6 +38,35 @@ jobs:
       - run: helm lint deploy/helm/payment-service
       - run: helm template t deploy/helm/payment-service -f deploy/helm/payment-service/values-kind.yaml > /dev/null
 
+  # Static checks for the AWS Terraform (no credentials needed).
+  terraform:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        stack: [bootstrap, eks]
+    defaults:
+      run:
+        working-directory: infra/terraform/aws/${{ matrix.stack }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+      - uses: terraform-linters/setup-tflint@v6
+      - run: tflint --init --config "$GITHUB_WORKSPACE/infra/terraform/aws/.tflint.hcl"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: tflint --config "$GITHUB_WORKSPACE/infra/terraform/aws/.tflint.hcl"
+      - name: Trivy IaC scan (HIGH/CRITICAL fail the build)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: infra/terraform/aws/${{ matrix.stack }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          trivy-config: infra/terraform/aws/trivy.yaml
+
   # Unit-tests the SLO recording rules and burn-rate alerts with promtool.
   rules:
     runs-on: ubuntu-latest
@@ -106,9 +135,8 @@ jobs:
           kubectl -n payments get pods -o wide
       - name: Wait for the service on the NodePort
         run: for i in $(seq 1 30); do curl -fs localhost:8080/readyz && exit 0; sleep 2; done; exit 1
-      - uses: grafana/setup-k6-action@v1
-      - name: k6 SLO gate
-        run: k6 run -e RATE=30 -e DURATION=45s loadtest/checkout-slo.js
+      - name: k6 SLO gate (in-cluster Job, same script the AWS workflow uses)
+        run: bash scripts/run-k6-in-cluster.sh payments payments 30 45s
       - name: Verify metrics, SLO rules, alerts and dashboard
         run: bash scripts/verify-observability.sh
       - name: Diagnostics on failure

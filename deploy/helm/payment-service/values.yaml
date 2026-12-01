@@ -8,6 +8,7 @@ image:
 service:
   type: ClusterIP
   port: 80
+  annotations: {}
   # Set when type is NodePort (kind maps 30080 to localhost:8080)
   nodePort: null
 
