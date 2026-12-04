@@ -108,15 +108,20 @@ jobs:
           done
           echo "Load balancer did not become reachable"; exit 1
 
-      - name: k6 SLO gate (in-cluster)
-        run: bash scripts/run-k6-in-cluster.sh payments payments 30 1m
-
-      - name: Verify metrics, SLO rules, alerts and dashboard
+      - name: Port-forward Prometheus and Grafana
         run: |
           kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090:9090 >/dev/null 2>&1 &
           kubectl -n monitoring port-forward svc/monitoring-grafana 3000:80 >/dev/null 2>&1 &
           sleep 5
-          bash scripts/verify-observability.sh
+
+      - name: Wait until Prometheus scrapes the service and Postgres
+        run: bash scripts/verify-observability.sh targets
+
+      - name: k6 SLO gate (in-cluster)
+        run: bash scripts/run-k6-in-cluster.sh payments payments 30 1m
+
+      - name: Verify measured traffic, SLO rules, alerts and dashboard
+        run: bash scripts/verify-observability.sh
 
       - name: Summary
         if: always()

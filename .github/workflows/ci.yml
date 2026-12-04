@@ -153,6 +153,8 @@ jobs:
           kubectl -n payments get pods -o wide
       - name: Wait for the service on the NodePort
         run: for i in $(seq 1 30); do curl -fs localhost:8080/readyz && exit 0; sleep 2; done; exit 1
+      - name: Wait until Prometheus scrapes the service and Postgres
+        run: bash scripts/verify-observability.sh targets
       - name: k6 SLO gate (in-cluster Job, same script the AWS workflow uses)
         run: bash scripts/run-k6-in-cluster.sh payments payments 30 45s
       - name: Verify metrics, SLO rules, alerts and dashboard
