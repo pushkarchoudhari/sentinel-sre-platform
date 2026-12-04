@@ -31,7 +31,8 @@ flowchart LR
 
 | Area | Details | Status |
 | --- | --- | --- |
-| Service | FastAPI UPI/card checkout; Prometheus histogram metrics; JSON logs; liveness/readiness split | Done |
+| Service | FastAPI UPI/card checkout; Prometheus histogram metrics; JSON logs; liveness/readiness/startup probes | Done |
+| Database | Postgres ledger via CloudNativePG (2 instances, PodMonitor); asyncpg pool with wait/write metrics; integration-tested | Done |
 | Container | Multi-stage, non-root, multi-arch (amd64 + arm64), build metadata as a metric | Done |
 | Kubernetes | Helm chart: HPA, PDB, anti-affinity, config-checksum rollouts, hardened security context | Done |
 | Load test | k6, constant arrival rate, fails on SLO breach | Done |
@@ -94,6 +95,4 @@ and open a ticket at 3x (1d/2h) or 1x (3d/6h). See [docs/runbooks.md](docs/runbo
 
 ## Limitations
 
-- The ledger database is simulated (a bounded async pool with a configurable write
-  latency). Phase 2 replaces it with Postgres.
-- Nothing is deployed to a cloud yet.
+- Nothing is deployed to a cloud yet: the AWS stack is written and validated, first apply pending.

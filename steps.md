@@ -316,15 +316,61 @@ Issues hit:
    layout. That's why the latency SLO is defined as "share of requests under 150 ms", and 150 ms
    is a bucket boundary: that count is exact.
 
-### 2.7 Still to do in Phase 2
+### 2.7 Real Postgres ledger (CloudNativePG) — `[x]` (verified in CI, 2026-12-04)
 
-- [ ] Replace the simulated ledger with real Postgres (CloudNativePG operator), so latency
-      incidents come from a real connection pool and real queries
-- [ ] Optional: Loki for logs, OpenTelemetry tracing
-- [ ] Try it yourself in the codespace: break the pool (`--set config.ledger.pool_size=2
-      --set config.ledger.write_latency_ms=40`), run k6 at `-e RATE=80 -e DURATION=10m`, and
-      watch the burn rate climb and `PaymentLatencyBudgetBurnFast` go pending -> firing in
-      Prometheus (localhost:9090/alerts). Screenshot it for the README.
+The simulated ledger is replaced by a real database. Every successful checkout is now a row in
+`ledger_entries`.
+
+| Piece | Details |
+| --- | --- |
+| `app/ledger.py` | `PostgresLedger` (asyncpg pool) when `DATABASE_URL` is set, `SimulatedLedger` otherwise (unit tests, quick local runs) |
+| Config knobs | `ledger.pool_size` (per pod), `ledger.acquire_timeout_ms` (then HTTP 503), `ledger.write_latency_ms` (injected `pg_sleep`: a real slow query holding a real connection; chaos knob for Phase 3) |
+| Metrics | `payment_ledger_pool_size`, `payment_ledger_connections_in_use`, `payment_ledger_acquire_seconds` (waiting for a connection), `payment_ledger_write_seconds` |
+| `deploy/postgres/ledger-cluster.yaml` | CloudNativePG `Cluster` with 2 instances (primary + streaming replica, anti-affinity) and a `PodMonitor` for the Postgres exporter |
+| Chart | `database.secretName: ledger-app` injects CNPG's generated connection URI; startup probe allows ~60 s for the DB |
+| EKS | `aws-ebs-csi-driver` add-on (IAM via EKS Pod Identity) and a default encrypted `gp3` StorageClass (`deploy/aws/`) |
+| Dashboard | "Ledger connection pool" and "Ledger latency (p99): wait vs write" panels |
+
+Design decisions:
+
+- **Readiness ignores the database.** It's shared by every replica: if `/readyz` checked it, a DB
+  outage would mark all pods unready at once and the Service would have no endpoints. Instead
+  checkout returns 503, which the availability SLO counts and the alerts catch.
+- **Schema creation uses `pg_advisory_lock`**, so two replicas starting together don't race on
+  `CREATE TABLE IF NOT EXISTS` (that race can fail with a duplicate `pg_type` error). Tested.
+- **Wait vs write split** in the metrics is what makes the latency runbook work: rising *wait*
+  with flat *write* = pool too small; rising *write* = slow database.
+
+Tests: 12 unit/integration tests. The 3 Postgres ones run in CI against a real `postgres:17`
+service container (write persists, pool exhaustion gives `LedgerUnavailable`, concurrent schema
+creation is safe).
+
+CI e2e result (kind, CNPG 1.30 via chart 0.29.2, 2 Postgres instances, k6 30 req/s in-cluster):
+
+```
+ok:   Prometheus scrapes 2 payment-service pods
+ok:   Prometheus scrapes both Postgres instances (CloudNativePG)
+k6:   p(99) = 5.72 ms  (SLO < 150 ms)
+ok:   Prometheus measured the load-test traffic (>100 checkouts in 5m)
+      availability error ratio 0, latency error ratio 0
+      ledger connection wait p99 0.5 ms, ledger write p99 7.6 ms
+ok:   no payment alerts firing
+```
+
+Issue hit, and it was mine: the first Postgres run passed with **NaN** SLIs. k6 ran before
+Prometheus had discovered the new pods, so the load was never measured, and the check only tested
+that the SLI series *existed*. Fixed in two places: `verify-observability.sh targets` now runs
+*before* the load test (wait until every target is scraped), and the final check fails unless
+Prometheus counted >100 checkouts and the SLIs are real numbers. Lesson: a check that can pass on
+no data isn't a check.
+
+### 2.8 Optional, later
+
+- [ ] Loki for logs, OpenTelemetry tracing
+- [ ] Try it yourself in the codespace: shrink the pool (`--set config.ledger.pool_size=2
+      --set config.ledger.write_latency_ms=40`), run `bash scripts/run-k6-in-cluster.sh payments
+      payments 80 10m`, and watch "Ledger latency (p99)" wait climb and
+      `PaymentLatencyBudgetBurnFast` go pending -> firing. Screenshot it for the README.
 
 ## Phase 3 — Chaos, verification, remediation agent
 
@@ -456,4 +502,7 @@ To explore by hand: run with `keep_running=true`, then in the codespace
 | 2026-12-01 | GitHub OIDC to AWS, no access keys; role locked to the `aws` environment | Long-lived CI keys are the most common cloud credential leak |
 | 2026-12-01 | k6 runs as an in-cluster Job on EKS | Runner-to-Mumbai RTT (~250 ms) would fail the SLO regardless of the service |
 | 2026-12-01 | Ephemeral EKS: create, verify, destroy; nightly destroy | EKS + NAT cost ~$0.2/hr; nothing should run unattended |
+| 2026-12-04 | Postgres via CloudNativePG operator, 2 instances | Real pool exhaustion / slow queries / failover for Phase 3 chaos; same manifests on kind and EKS |
+| 2026-12-04 | Readiness does not check the database | A shared-dependency check makes every pod unready at once |
+| 2026-12-04 | Verification fails unless traffic was actually measured | First run passed on NaN SLIs |
 | 2026-11-30 | Trivy fails CI on fixable HIGH/CRITICAL; `apt-get upgrade` in the image | Base images lag behind Debian security fixes; caught a real libzstd1 CVE on day one |
