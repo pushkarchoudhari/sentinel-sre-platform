@@ -30,6 +30,10 @@ podDisruptionBudget:
 
 logLevel: INFO
 
+# Secret with a Postgres connection URI under key "uri". Empty = simulated ledger.
+database:
+  secretName: ""
+
 # Requires the Prometheus Operator CRDs (kube-prometheus-stack), so off by default.
 monitoring:
   serviceMonitor:
@@ -47,5 +51,6 @@ config:
     card_mdr_bps: 30
     promo_cashback_pct: 1.5
   ledger:
-    pool_size: 32
-    write_latency_ms: 10
+    pool_size: 10             # connections per pod
+    acquire_timeout_ms: 1000  # then fail the checkout with 503
+    write_latency_ms: 0       # chaos knob: injected slow query (pg_sleep) per write

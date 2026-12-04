@@ -1,0 +1,55 @@
+# Ledger database: a 2-instance Postgres cluster managed by the CloudNativePG operator.
+# One primary + one streaming replica on different nodes; the operator handles
+# failover. The app connects through the "ledger-rw" Service (always the primary)
+# using the credentials CNPG generates in the "ledger-app" Secret (key: uri).
+#
+#   helm upgrade --install cnpg cloudnative-pg --repo https://cloudnative-pg.github.io/charts \
+#     --version 0.29.2 -n cnpg-system --create-namespace --wait
+#   kubectl create namespace payments
+#   kubectl apply -n payments -f deploy/postgres/ledger-cluster.yaml
+#   kubectl wait -n payments cluster/ledger --for=condition=Ready --timeout=5m
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: ledger
+spec:
+  instances: 2
+  primaryUpdateStrategy: unsupervised
+
+  bootstrap:
+    initdb:
+      database: ledger
+      owner: payments
+
+  postgresql:
+    parameters:
+      max_connections: "100" # 2 app replicas x pool 10 = 20, plenty of headroom
+      log_min_duration_statement: "250" # log queries slower than 250 ms
+
+  storage:
+    size: 1Gi
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+---
+# CNPG no longer creates PodMonitors itself; this lets Prometheus scrape the
+# Postgres exporter (port "metrics", 9187) on every instance.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ledger
+spec:
+  selector:
+    matchLabels:
+      cnpg.io/cluster: ledger
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 15s

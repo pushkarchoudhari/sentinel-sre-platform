@@ -81,6 +81,14 @@ jobs:
             --version 93.11.1 -n monitoring --create-namespace \
             -f deploy/observability/kube-prometheus-stack-values.yaml --wait --timeout 10m
 
+      - name: Default StorageClass, CloudNativePG and the ledger Postgres cluster
+        run: |
+          kubectl apply -f deploy/aws/storageclass-gp3.yaml
+          helm upgrade --install cnpg cloudnative-pg --repo https://cloudnative-pg.github.io/charts             --version 0.29.2 -n cnpg-system --create-namespace --wait --timeout 5m
+          kubectl create namespace payments --dry-run=client -o yaml | kubectl apply -f -
+          kubectl apply -n payments -f deploy/postgres/ledger-cluster.yaml
+          kubectl wait -n payments cluster/ledger --for=condition=Ready --timeout=10m
+
       - name: Deploy payment-service
         run: |
           helm upgrade --install payments deploy/helm/payment-service \
@@ -158,6 +166,7 @@ jobs:
             aws eks update-kubeconfig --region "$AWS_REGION" --name sentinel
             helm -n payments uninstall payments --wait || true
             helm -n monitoring uninstall monitoring --wait || true
+            kubectl -n payments delete cluster ledger --wait=true || true  # releases the EBS volumes
             kubectl delete svc -A --field-selector spec.type=LoadBalancer --wait=true || true
             sleep 30
           else

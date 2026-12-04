@@ -43,6 +43,15 @@ echo "      availability error ratio (5m): $(query 'slo:sli_error:ratio_rate5m{s
 echo "      latency error ratio (5m):      $(query 'slo:sli_error:ratio_rate5m{slo="latency"}')"
 echo "      p99 latency (s, 5m):           $(query 'histogram_quantile(0.99, sum by (le) (rate(payment_checkout_duration_seconds_bucket[5m])))')"
 
+if [ "${EXPECT_LEDGER:-postgres}" = "postgres" ]; then
+  wait_for "Ledger is backed by Postgres" \
+    '[ "$(query "max(payment_ledger_pool_size{backend=\"postgres\"})")" != "none" ]'
+  wait_for "Prometheus scrapes both Postgres instances (CloudNativePG)" \
+    '[ "$(query "count(up{job=\"payments/ledger\"} == 1)")" = "2" ]'
+  echo "      ledger connection wait p99 (s, 5m): $(query 'histogram_quantile(0.99, sum by (le) (rate(payment_ledger_acquire_seconds_bucket[5m])))')"
+  echo "      ledger write p99 (s, 5m):           $(query 'histogram_quantile(0.99, sum by (le) (rate(payment_ledger_write_seconds_bucket[5m])))')"
+fi
+
 firing=$(query 'count(ALERTS{alertname=~"Payment.*", alertstate="firing"})')
 if [ "$firing" != "none" ]; then
   echo "FAIL: $firing payment alerts are firing on a healthy service"

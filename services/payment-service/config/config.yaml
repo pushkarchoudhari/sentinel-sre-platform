@@ -7,4 +7,5 @@ payment_rules:
 
 ledger:
   pool_size: 32
-  write_latency_ms: 10
+  acquire_timeout_ms: 1000  # wait this long for a connection, then return 503
+  write_latency_ms: 10      # simulated backend: per-write delay; postgres: injected pg_sleep (chaos knob)

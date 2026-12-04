@@ -23,3 +23,7 @@ monitoring:
     enabled: true
   dashboard:
     enabled: true
+
+# Real Postgres ledger (CloudNativePG cluster "ledger" in the same namespace).
+database:
+  secretName: ledger-app

@@ -20,6 +20,8 @@ gone before the 30 days are up.
 **Check:**
 
 1. Grafana → "Checkout rate by outcome": how big is the `server_error` share, and since when?
+   503s with `ledger_unavailable` in the logs mean no database connection was available within
+   `ledger.acquire_timeout_ms`: the pool is exhausted or Postgres is down (see the latency runbook, step 3).
 2. Did something just change? Check rollout history and when it happened:
    ```bash
    helm -n payments history payments
@@ -60,11 +62,17 @@ and retry, which adds even more load.
    ```bash
    kubectl -n payments get hpa
    ```
-3. Ledger pool: queueing happens when the pool is too small for the load or writes got slower.
-   Check the deployed config:
-   ```bash
-   kubectl -n payments get configmap payments-config -o yaml
-   ```
+3. Ledger (Postgres): Grafana → "Ledger latency (p99)" splits the time in two.
+   - **Wait for connection** rising, **write** flat → the pool is too small for the load
+     (`ledger.pool_size`), or something holds connections too long. "Ledger connection pool"
+     shows in-use pinned at the pool size.
+   - **Write** rising → the database is slow: check the Postgres pods and slow-query log
+     (`log_min_duration_statement` = 250 ms):
+     ```bash
+     kubectl -n payments get cluster ledger
+     kubectl -n payments logs -l cnpg.io/cluster=ledger --tail=100 | grep duration
+     ```
+   - Deployed config: `kubectl -n payments get configmap payments-config -o yaml`
 4. CPU throttling: `kubectl top pods -n payments` (needs metrics-server).
 
 **Mitigate:**

@@ -100,6 +100,13 @@ module "eks" {
     kube-proxy     = {}
     coredns        = {}
     metrics-server = {} # needed by the HPA
+    aws-ebs-csi-driver = {
+      # Volumes for the Postgres ledger. Its IAM permissions come via EKS Pod Identity.
+      pod_identity_association = [{
+        role_arn        = module.ebs_csi_pod_identity.iam_role_arn
+        service_account = "ebs-csi-controller-sa"
+      }]
+    }
   }
 
   eks_managed_node_groups = {
@@ -128,6 +135,15 @@ locals {
       }
     }
   }
+}
+
+# IAM role the EBS CSI driver assumes through EKS Pod Identity (no static keys).
+module "ebs_csi_pod_identity" {
+  source  = "terraform-aws-modules/eks-pod-identity/aws"
+  version = "~> 2.12"
+
+  name                      = "${var.cluster_name}-ebs-csi"
+  attach_aws_ebs_csi_policy = true
 }
 
 # ---------------------------------------------------------------- registry
