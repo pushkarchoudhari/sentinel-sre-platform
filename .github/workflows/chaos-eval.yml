@@ -1,0 +1,147 @@
+name: chaos-eval
+
+# Injects each chaos scenario into a fresh kind cluster under load and measures how the
+# remediation agent does: time to detect, time to mitigate, time to recover, attempts.
+# Each scenario x strategy runs in its own job (own cluster), so alerts and error budgets
+# from one scenario can't leak into the next.
+# The gemini strategy runs only if the GEMINI_API_KEY secret and GEMINI_MODEL variable exist.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1" # Mondays 08:30 IST
+  push:
+    branches: [main]
+    paths:
+      - "services/remediation-agent/**"
+      - "chaos/**"
+      - ".github/workflows/chaos-eval.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chaos-eval-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  agent-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/remediation-agent
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/remediation-agent/requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
+      - run: pytest -q
+
+  isolation:
+    needs: agent-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r services/remediation-agent/requirements.txt
+      - run: docker build -t payment-service:eval services/payment-service
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: sentinel
+          config: deploy/kind/cluster.yaml
+      - run: kind load docker-image payment-service:eval --name sentinel
+      - uses: azure/setup-helm@v5
+      - run: bash scripts/kind-stack-up.sh eval
+      - name: Sandbox cannot reach production or the internet
+        working-directory: services/remediation-agent
+        run: python -m sentinel_agent isolation-check
+
+  scenario:
+    needs: agent-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [pool-exhaustion, aggressive-timeout, db-primary-failover]
+        strategy: [rollback, gemini]
+        exclude:
+          - scenario: db-primary-failover # no agent involved; run it once
+            strategy: gemini
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+    steps:
+      - name: Skip gemini without an API key
+        id: gate
+        run: |
+          if [ "${{ matrix.strategy }}" = "gemini" ] && { [ -z "$GEMINI_API_KEY" ] || [ -z "$GEMINI_MODEL" ]; }; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "GEMINI_API_KEY secret / GEMINI_MODEL variable not set; skipping." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.skip != 'true'
+      - uses: actions/setup-python@v7
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          python-version: "3.12"
+      - if: steps.gate.outputs.skip != 'true'
+        run: pip install -r services/remediation-agent/requirements.txt
+      - if: steps.gate.outputs.skip != 'true'
+        run: docker build -t payment-service:eval services/payment-service
+      - uses: helm/kind-action@v1
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          cluster_name: sentinel
+          config: deploy/kind/cluster.yaml
+      - if: steps.gate.outputs.skip != 'true'
+        run: kind load docker-image payment-service:eval --name sentinel
+      - uses: azure/setup-helm@v5
+        if: steps.gate.outputs.skip != 'true'
+      - if: steps.gate.outputs.skip != 'true'
+        run: bash scripts/kind-stack-up.sh eval
+      - if: steps.gate.outputs.skip != 'true'
+        run: bash scripts/verify-observability.sh targets
+      - name: Run scenario
+        if: steps.gate.outputs.skip != 'true'
+        working-directory: services/remediation-agent
+        run: |
+          python -m sentinel_agent evaluate --scenario ${{ matrix.scenario }} \
+            --strategy ${{ matrix.strategy }} --out "$GITHUB_WORKSPACE/eval-results"
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl get ns || true
+          kubectl -n payments get configmap payments-config -o yaml || true
+          kubectl -n payments logs -l app.kubernetes.io/name=payment-service --tail=60 || true
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.gate.outputs.skip != 'true'
+        with:
+          name: eval-${{ matrix.scenario }}-${{ matrix.strategy }}
+          path: eval-results/
+          if-no-files-found: ignore
+
+  report:
+    needs: scenario
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: eval-*
+          path: eval-results
+          merge-multiple: true
+      - name: Results table
+        run: python3 scripts/eval-report.py eval-results >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: eval-report
+          path: eval-results/

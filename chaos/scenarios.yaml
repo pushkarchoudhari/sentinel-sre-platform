@@ -1,0 +1,33 @@
+# Chaos scenarios used by the remediation eval (.github/workflows/chaos-eval.yml).
+#
+# Each "bad release" is applied to the live payment-service with
+#   helm upgrade payments ... --reuse-values --set <set...>
+# while background load runs at `load_rps`. The agent never sees this file: it has to
+# work out what is wrong from alerts, metrics and the deployed config.
+
+scenarios:
+  - id: pool-exhaustion
+    description: A release shrinks the ledger connection pool to 1 per pod.
+    kind: bad-release
+    set:
+      config.ledger.pool_size: 1
+      config.ledger.write_latency_ms: 40 # each write holds the connection ~40 ms
+    load_rps: 60 # > 2 pods x 1 conn / 40 ms = 50 writes/s capacity, so requests queue
+    expected_alerts: [PaymentLatencyBudgetBurnFast]
+
+  - id: aggressive-timeout
+    description: A release sets the connection acquire timeout to 5 ms.
+    kind: bad-release
+    set:
+      config.ledger.acquire_timeout_ms: 5
+      config.ledger.pool_size: 2
+      config.ledger.write_latency_ms: 20
+    load_rps: 60
+    expected_alerts: [PaymentAvailabilityBudgetBurnFast]
+
+  - id: db-primary-failover
+    description: The Postgres primary pod is deleted; CloudNativePG promotes the replica.
+    kind: resilience # no remediation expected; measures error blip and recovery time
+    action: delete-primary
+    load_rps: 30
+    expected_alerts: []

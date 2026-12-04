@@ -4,6 +4,7 @@
 # Exits non-zero if k6 thresholds (the SLOs) fail.
 #
 #   bash scripts/run-k6-in-cluster.sh [namespace] [service] [rate] [duration]
+#   JOB_NAME=background-load NO_WAIT=1 ...   start it and return immediately (background load)
 set -euo pipefail
 
 NS=${1:-payments}
@@ -11,7 +12,7 @@ SVC=${2:-payments}
 RATE=${3:-30}
 DURATION=${4:-1m}
 K6_IMAGE=${K6_IMAGE:-grafana/k6:2.4.0}
-JOB=k6-slo-gate
+JOB=${JOB_NAME:-k6-slo-gate}
 
 kubectl -n "$NS" delete job "$JOB" --ignore-not-found --wait=true
 kubectl -n "$NS" create configmap k6-script --from-file=checkout-slo.js=loadtest/checkout-slo.js \
@@ -46,8 +47,13 @@ spec:
           configMap: { name: k6-script }
 EOF
 
+if [ -n "${NO_WAIT:-}" ]; then
+  echo "started $JOB in the background"
+  exit 0
+fi
+
 echo "Waiting for $JOB to finish..."
-for _ in $(seq 1 120); do
+for _ in $(seq 1 240); do
   succeeded=$(kubectl -n "$NS" get job "$JOB" -o jsonpath='{.status.succeeded}')
   failed=$(kubectl -n "$NS" get job "$JOB" -o jsonpath='{.status.failed}')
   if [ "${succeeded:-0}" = "1" ] || [ "${failed:-0}" -gt 0 ]; then
