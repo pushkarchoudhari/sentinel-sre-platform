@@ -42,14 +42,21 @@ def main(argv: list[str] | None = None) -> int:
     prom = Prometheus(args.prom)
 
     if args.command == "isolation-check":
+        # (target, url, should_be_reachable). The in-sandbox server is the positive control:
+        # if it fails too, the probe is broken and "blocked" results mean nothing.
         with Sandbox(postgres=False) as sb:
-            checks = {
-                "production payment-service": sb.can_reach("http://payments.payments.svc.cluster.local/readyz"),
-                "internet (example.com)": sb.can_reach("http://example.com/"),
-            }
-        for target, reachable in checks.items():
-            print(f"{'FAIL' if reachable else 'ok  '}: sandbox {'CAN' if reachable else 'cannot'} reach {target}")
-        return 1 if any(checks.values()) else 0
+            checks = [
+                ("its own test server", sb.start_test_server(), True),
+                ("production payment-service", "http://payments.payments.svc.cluster.local/readyz", False),
+                ("internet (example.com)", "http://example.com/", False),
+            ]
+            failed = False
+            for target, url, should in checks:
+                reachable = sb.can_reach(url)
+                ok = reachable == should
+                failed |= not ok
+                print(f"{'ok  ' if ok else 'FAIL'}: sandbox {'CAN' if reachable else 'cannot'} reach {target}")
+        return 1 if failed else 0
 
     if args.command == "remediate":
         report = remediate(prom, get_strategy(args.strategy), sandbox_values=args.values_file, dry_run=args.dry_run)

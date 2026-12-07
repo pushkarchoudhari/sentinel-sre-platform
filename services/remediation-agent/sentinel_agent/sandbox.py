@@ -147,14 +147,29 @@ class Sandbox:
         self.destroy()
 
     def can_reach(self, url: str) -> bool:
-        """Runs a throwaway pod in the sandbox and reports whether it can fetch url."""
+        """Runs a throwaway pod in the sandbox and reports whether it can fetch url.
+
+        Success is read from a marker in the output, not kubectl's exit code, which
+        `kubectl run --rm -i` doesn't reliably pass through.
+        """
         name = f"probe-{uuid.uuid4().hex[:5]}"
         proc = subprocess.run(
             ["kubectl", "-n", self.namespace, "run", name, "--image=busybox:1.37", "--restart=Never",
-             "--rm", "-i", "--quiet", "--command", "--", "wget", "-q", "-T", "5", "-O", "/dev/null", url],
+             "--rm", "-i", "--quiet", "--command", "--", "sh", "-c",
+             f"wget -q -T 5 -O /dev/null {url} && echo REACHED || echo BLOCKED"],
             capture_output=True, text=True, timeout=180,
         )  # fmt: skip
-        return proc.returncode == 0
+        return "REACHED" in proc.stdout
+
+    def start_test_server(self) -> str:
+        """A tiny web server inside the sandbox: the positive control for isolation checks."""
+        k8s.kubectl(
+            "-n", self.namespace, "run", "web", "--image=busybox:1.37", "--port=8080", "--command", "--",
+            "sh", "-c", "mkdir -p /www && echo ok > /www/index.html && httpd -f -p 8080 -h /www",
+        )  # fmt: skip
+        k8s.kubectl("-n", self.namespace, "expose", "pod", "web", "--port=8080")
+        k8s.kubectl("-n", self.namespace, "wait", "pod/web", "--for=condition=Ready", "--timeout=120s", timeout=150)
+        return f"http://web.{self.namespace}.svc.cluster.local:8080/"
 
     # ------------------------------------------------------------ test a config
 
